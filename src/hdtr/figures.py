@@ -35,16 +35,16 @@ NAMES_TR = {
 METRIC_NAMES = {"example_f1": "Example F1", "span_f1": "Span F1"}
 TASKS = ("QA", "Data2txt", "Summary")
 Q_LABELS_TR = {"Q1": "nihai model − en iyi referans", "Q2": "R1 (TabiBERT) − R2 (mmBERT-base)",
-               "Q3": "R3 (KR Labs başlangıcı) − R2 (mmBERT-base)", "Q4": "R1 (bizim tarif) − R0 (Newmind tarifi)",
+               "Q3": "R3 (KR Labs başlangıcı) − R2 (mmBERT-base)", "Q4": "R1 (bu çalışmanın tarifi) − R0 (Newmind tarifi)",
                "Q5": "R4 (veri artırmalı) − temel model"}
 TEXT_TR = {
     "Example F1": "Örnek F1", "Span F1": "Span F1", "Example AUROC": "Örnek AUROC",
     "QA": "Soru-cevap", "Data2txt": "Veriden metin", "Summary": "Özetleme",
     " (final test, 95% CI)": " (nihai test, %95 GA)",
-    "Our runs (R0–R4)": "Bizim modeller (R0–R4)", "Existing Turkish detectors": "Mevcut Türkçe dedektörler",
+    "Our runs (R0–R4)": "Bu çalışmanın modelleri (R0–R4)", "Existing Turkish detectors": "Mevcut Türkçe dedektörler",
     "Classical baselines": "Klasik yöntemler", "Difference in {} (a − b, 95% CI)": "{} farkı (a − b, %95 GA)",
     "Span F1 (final test)": "Span F1 (nihai test)", "Threshold τ (dev)": "Eşik τ (geliştirme kümesi)",
-    " (seed mean for our runs)": " (bizim modellerde tohum ortalaması)", "F1 on dev": "Geliştirme kümesinde F1",
+    " (seed mean for our runs)": " (geliştirilen modellerde tohum ortalaması)", "F1 on dev": "Geliştirme kümesinde F1",
     "seed {}": "tohum {}", "Epoch": "Devir", "Validation word F1": "Doğrulama kelime F1",
     "translated test": "çeviri test", "native test": "özgün Türkçe test",
     "Hallucinated answers (%)": "Halüsinasyonlu cevap (%)", "Generator": "Üreten model",

@@ -1,33 +1,35 @@
 # colab-runtime: t4
 # %% [markdown]
-# # Turkish RAG Hallucination Detector
+# # Türkçe RAG Cevaplarında Halüsinasyon Tespiti
 #
-# **BIL482 Natural Language Processing — Term Project, İstanbul Medeniyet University, Fall 2026**
-# İshak Türk · 23120205003 · [GitHub repository](https://github.com/ishakturk/Turkish-RAG-Hallucination-Detector)
+# **BİL482 Doğal Dil İşleme Dönem Projesi, İstanbul Medeniyet Üniversitesi, Güz 2026**
+# İshak Türk · 23120205003 · [GitHub deposu](https://github.com/ishakturk/Turkish-RAG-Hallucination-Detector)
+# · [Hugging Face modeli](https://huggingface.co/ishakturk/turkish-rag-hallucination-detector)
 #
-# A RAG system answers a question from retrieved passages. An answer **hallucinates** when it states
-# something the passages do not support, even if it happens to be true in the real world. This project
-# trains a small encoder that marks those unsupported parts of a Turkish answer, compares it with every
-# existing Turkish detector under one protocol, and tests all of them on a new set of natural Turkish answers.
+# Bir RAG sistemi soruyu bulunan belgelere (bağlam) bakarak cevaplar. Cevap, bağlamda desteklenmeyen bir bilgi
+# içeriyorsa (gerçek dünyada doğru olsa bile) **halüsinasyon** vardır. Bu projede Türkçe cevaplardaki
+# desteklenmeyen kısımları kelime düzeyinde işaretleyen küçük bir encoder modeli eğitildi, mevcut bütün Türkçe
+# dedektörlerle aynı kurallarla karşılaştırıldı ve hepsi doğrudan Türkçe yazılmış yeni bir test setinde denendi.
 #
-# **What this notebook does**
+# **Bu notebook ne yapar?**
 #
-# | Mode | Runtime | Steps |
+# | Mod | Ortam | Adımlar |
 # |---|---|---|
-# | `quick` (default) | free Colab T4, ~10 min | 1 · data overview → 2 · all tables and figures from the saved results → 3 · native Turkish results **recomputed** from saved predictions → 4 · the released model, live on examples and on the whole native set |
-# | `full` | L4/A100, ~2 h | everything in `quick`, then 5 · trains the final model (R2, seed 42) from scratch and evaluates it and the classical baselines on the final test |
+# | `quick` (varsayılan) | ücretsiz Colab T4, ~10 dk | 1 · veri özeti → 2 · kayıtlı sonuçlardan tüm tablo ve grafikler → 3 · özgün Türkçe test sonuçlarının kayıtlı tahminlerden **yeniden hesaplanması** → 4 · yayınlanan modelin örnekler ve tüm özgün test seti üzerinde canlı çalıştırılması |
+# | `full` | L4/A100, ~2 saat | `quick` adımlarına ek olarak 5 · nihai modeli (R2, seed 42) sıfırdan eğitir, klasik yöntemleri yeniden kurar ve nihai testte değerlendirir |
 #
-# The numbered notebooks in `notebooks/` (00–11) are the ones that produced the saved results, each run
-# once in Colab; this notebook reads their outputs from `results/` and checks them.
-# **Run:** Runtime → Run all. No secrets or Drive access are needed.
+# `notebooks/` klasöründeki numaralı notebook'lar (00–11) kayıtlı sonuçları üreten asıl deney notebook'larıdır;
+# her biri Colab'de bir kez çalıştırıldı. Bu notebook onların `results/` klasöründeki çıktılarını okur ve kontrol eder.
+# **Çalıştırma:** Çalışma zamanı → Tümünü çalıştır. Herhangi bir API anahtarı veya Drive erişimi gerekmez;
+# kod ve veri GitHub'dan, model Hugging Face'ten otomatik indirilir.
 
 # %%
-MODE = "quick"          # "quick" or "full"
-MODEL_REPO = "ishakturk/turkish-rag-hallucination-detector"   # the released final model (notebook 11)
+MODE = "quick"          # "quick" (hızlı) veya "full" (modeli yeniden eğitir)
+MODEL_REPO = "ishakturk/turkish-rag-hallucination-detector"   # yayınlanan nihai model (notebook 11)
 
 # %% [markdown]
-# ## 0 · Setup
-# Clones the repository (in Colab) and installs the project package `hdtr`.
+# ## 0 · Kurulum
+# Colab'de depoyu klonlar ve proje paketini (`hdtr`) kurar. Veri dosyaları depoyla birlikte gelir.
 
 # %%
 import os, subprocess, sys
@@ -39,10 +41,10 @@ if IN_COLAB:
     if not os.path.exists(REPO_DIR):
         subprocess.run(["git", "clone", "-q", "--depth", "1", REPO_URL, REPO_DIR], check=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[colab]"], check=True)
-else:   # running from a local checkout
+else:   # yerel bir kopyadan çalıştırılıyorsa
     REPO_DIR = os.environ.get("HDTR_REPO_DIR") or os.path.abspath(".." if os.path.basename(os.getcwd()) == "notebooks" else ".")
 sys.path.insert(0, f"{REPO_DIR}/src")
-OUT_DIR = os.path.join(REPO_DIR, "main_outputs")
+OUT_DIR = os.path.join(REPO_DIR, "main_outputs")   # tablo ve grafiklerin yazılacağı klasör
 os.makedirs(OUT_DIR, exist_ok=True)
 
 import json
@@ -56,137 +58,175 @@ from hdtr.postprocess import char_probs_to_spans
 
 pd.set_option("display.max_colwidth", 80)
 
+# Grafik ve tablolarda Türkçe etiketler (rapordaki adlarla aynı)
+F.TEXT_TR.update({"seed {}": "seed {}", "Epoch": "Epoch", "Training loss": "Eğitim kaybı (loss)"})
+F.NAMES_TR.update({"krlabs_v2_mmbert_zeroshot": "KR Labs v2 (zero-shot)"})
+COLS_TR = {"System": "Sistem", "Kind": "Tür", "Seeds": "Seed sayısı", "Example F1": "Örnek F1",
+           "Ex. F1 95% CI": "Örnek F1 %95 GA", "Span F1": "Span F1", "Span F1 95% CI": "Span F1 %95 GA",
+           "Word F1": "Kelime F1", "Ex. AUROC": "Örnek AUROC", "Word AUROC": "Kelime AUROC",
+           "AUROC 95% CI": "AUROC %95 GA", "Precision": "Precision", "Recall": "Recall",
+           "Q": "Soru", "Comparison": "Karşılaştırma (a − b)", "Metric": "Metrik", "Difference": "Fark",
+           "CI low": "GA alt", "CI high": "GA üst", "Role": "Rol"}
+KIND_TR = {"ours": "bu çalışma", "existing": "mevcut", "classical": "klasik"}
+TASK_TR = {"QA": "Soru-cevap", "Data2txt": "Veriden metin", "Summary": "Özetleme"}
+
+def table_tr(path):
+    """Raporun tablolarını Türkçe sütun adlarıyla okur."""
+    df = pd.read_csv(path).rename(columns=COLS_TR)
+    if "Tür" in df:
+        df["Tür"] = df["Tür"].map(KIND_TR).fillna(df["Tür"])
+    return df
+
 def load_result(name):
     with open(f"{REPO_DIR}/results/{name}", encoding="utf-8") as f:
         return json.load(f)
 
+# Deney notebook'larının kayıtlı sonuçları: eğitim, dondurulmuş eşikler, nihai test, özgün Türkçe test
 train_res, frozen, final_res, native_res = (load_result(n) for n in
     ("06_train.json", "07_thresholds.json", "08_final_test.json", "10_native_test.json"))
-systems = frozen["systems"]   # every system with its frozen dev thresholds (tau_example, tau_span)
-print("mode:", MODE, "| systems:", len(systems), "| final model:", final_res["decisions"]["final_model"])
+systems = frozen["systems"]   # her sistem ve geliştirme kümesinde seçilip dondurulan eşikleri (tau_example, tau_span)
+print("mod:", MODE, "| sistem sayısı:", len(systems), "| nihai model:", final_res["decisions"]["final_model"].upper())
 
 # %% [markdown]
-# ## 1 · Data
+# ## 1 · Veri
 #
-# **RAGTruth-TR** is the machine-translated Turkish version of RAGTruth: 17,790 answers written by six
-# LLMs for 2,965 sources (question answering, data-to-text, summarization), with hallucinated character
-# spans. We recovered which source each answer belongs to (by aligning with the English original) and split
-# **by source**, so no context appears in two splits. The thresholds and every model choice use the
-# **dev** split; the **final test** was scored once.
+# **RAGTruth-TR**, İngilizce RAGTruth veri setinin makine çevirisiyle elde edilmiş Türkçe sürümüdür: 6 farklı LLM'in
+# 2.965 kaynak (soru-cevap, veriden metin, özetleme) için yazdığı 17.790 cevap ve cevaplardaki halüsinasyonlu
+# karakter aralıkları. Her cevabın hangi kaynağa ait olduğu İngilizce aslıyla hizalanarak bulundu ve veri
+# **kaynağa göre** bölündü; böylece aynı bağlam iki farklı kümede yer almaz (sızıntı olmaz). Eşikler ve bütün model
+# seçimleri **geliştirme (dev)** kümesinde yapıldı; **nihai test** yalnızca bir kez değerlendirildi.
 #
-# The **native Turkish test set** is new: Turkish Wikipedia and Turkish law passages, questions partly
-# rewritten so that the passage answers only part of them, and answers written directly in Turkish by
-# Qwen3-8B and DeepSeek. Labels come from two LLM label passes, adjudicated and checked by a human on 50 rows.
+# **Özgün Türkçe test seti** bu projede hazırlandı: Türkçe Vikipedi ve Türk hukuk metinlerinden bağlamlar, bir kısmı
+# bağlamın sadece bir bölümünü cevaplayacak şekilde yeniden yazılmış sorular ve Qwen3-8B ile DeepSeek'in doğrudan
+# Türkçe yazdığı cevaplar. Etiketler iki ayrı LLM etiketleme geçişinden geldi; anlaşmazlıklar elle çözüldü ve 50 satır
+# insan tarafından kontrol edildi.
 
 # %%
-# splits.json lists the RAGTruth-TR row ids of each split (grouped by source, so no context is shared)
+# splits.json: her kümedeki RAGTruth-TR satır numaraları (kaynağa göre gruplu, bağlam paylaşılmaz)
 with open(f"{REPO_DIR}/data/splits.json") as f:
     splits = json.load(f)
-display(pd.DataFrame({"answers": {k: len(v) for k, v in splits.items() if isinstance(v, list)}}).T)
+SPLIT_TR = {"train": "eğitim", "validation": "doğrulama", "dev": "geliştirme", "test": "nihai test"}
+sizes = {k: len(v) for k, v in splits.items() if isinstance(v, list)}
+display(pd.DataFrame({"cevap sayısı": {SPLIT_TR.get(k.replace("_clean", ""), k) + (" (temiz)" if k.endswith("_clean") else ""): v
+                                       for k, v in sizes.items()}}).T)
 
+# Özgün Türkçe test seti: her satır bir cevap, etiketi ve halüsinasyonlu aralıkları
 native_path, preds_path = f"{REPO_DIR}/{R.NATIVE_FILE}", f"{REPO_DIR}/{R.NATIVE_PREDICTIONS}"
 native = R.load_native_test(native_path) if os.path.exists(native_path) else None
 if native is None:
-    print("data/native_test.jsonl is not in this checkout yet (it is added by notebook 11).")
+    print("data/native_test.jsonl bu kopyada yok (notebook 11 ekler).")
 else:
-    counts = native.groupby(["domain", "generator", "question_type"])["label"].agg(hallucinated="sum", answers="count")
+    counts = native.groupby(["domain", "generator", "question_type"])["label"].agg(**{"halüsinasyonlu": "sum", "cevap": "count"})
+    counts.index.names = ["alan", "üreten model", "soru tipi"]
     display(counts)
-    print(f"{len(native)} answers, {native['label'].sum()} hallucinated ({native['label'].mean():.0%}), "
-          f"{sum(len(s) for s in native['spans'])} gold spans")
+    print(f"{len(native)} cevap, {native['label'].sum()} halüsinasyonlu (%{native['label'].mean() * 100:.0f}), "
+          f"{sum(len(s) for s in native['spans'])} altın span")
 
 # %% [markdown]
-# ### How an answer is scored
-# The model gives every character of the answer a probability of being unsupported. A word is flagged when
-# its highest character probability reaches the threshold τ; flagged words separated only by a short word
-# merge into one span. Turkish suffixes stay with their word: below, only the suffix *-a* of *"Ocak'a"* gets
-# a high probability, yet the whole word is flagged, never the suffix alone. The probabilities are made up
-# to show the rule.
+# ### Bir cevap nasıl puanlanır?
+# Model, cevabın her karakteri için "desteklenmiyor" olasılığı verir. Bir kelimenin en yüksek karakter olasılığı
+# τ eşiğine ulaşırsa kelimenin tamamı işaretlenir; aralarında yalnızca kısa bir kelime olan işaretli kelimeler tek
+# bir span'de birleşir. Türkçe ekler kelimesinden ayrılmaz: aşağıda *"Ocak'a"* kelimesinde sadece *-a* ekinin
+# olasılığı yüksek, ama işaretlenen şey her zaman kelimenin tamamıdır, ek tek başına asla. Olasılıklar kuralı
+# göstermek için elle verilmiştir (gerçek model çıktısı değildir).
 
 # %%
 answer = "Fuar 3 Ocak'a kadar açık kalacak ve 2019'da kuruldu."
-# made-up character probabilities: high on "2019'da" and "kuruldu", low on "Ocak'a" except one suffix character
+# elle verilen karakter olasılıkları: "2019'da" ve "kuruldu" yüksek, "Ocak'a" düşük (sadece ekin bir karakteri yüksek)
 probs = np.zeros(len(answer), dtype=np.float32)
 for word, p in (("2019'da", 0.92), ("kuruldu", 0.81), ("Ocak'a", 0.3)):
     k = answer.index(word)
     probs[k:k + len(word)] = p
-probs[answer.index("'a") + 1] = 0.6          # only the suffix character is high
+probs[answer.index("'a") + 1] = 0.6          # sadece ek karakteri yüksek
 for tau in (0.5, 0.7):
     spans = char_probs_to_spans(answer, probs, tau)
     print(f"τ = {tau}:", [s["text"] for s in spans])
     display(HTML(R.highlight_html(answer, spans)))
 
 # %% [markdown]
-# ## 2 · Results on the translated final test
-# Everything below is rebuilt from the committed result files of notebooks 06–10 (no model is run).
-# Our runs are averaged over three seeds (± standard deviation); brackets are 95% bootstrap confidence
-# intervals that resample sources.
+# ## 2 · Çeviri nihai testteki sonuçlar
+# Bu bölümdeki her şey 06–10 numaralı notebook'ların kayıtlı sonuç dosyalarından yeniden üretilir (model çalıştırılmaz).
+# Bu çalışmanın modelleri üç seed'in ortalamasıdır (± standart sapma); köşeli parantezler kaynakları yeniden
+# örnekleyen bootstrap ile hesaplanan %95 güven aralıklarıdır (GA).
 
 # %%
-# writes every table (CSV) and figure (PNG/PDF) of the report into main_outputs/figures
-paths = F.build_all(train_res, frozen, final_res, f"{OUT_DIR}/figures", native=native_res, lang="en")
+# raporun bütün tablolarını (CSV) ve grafiklerini (PNG/PDF) main_outputs/figures klasörüne yazar
+paths = F.build_all(train_res, frozen, final_res, f"{OUT_DIR}/figures", native=native_res, lang="tr")
+F.set_language("tr")     # bu notebook'ta üretilen diğer grafikler de Türkçe olsun
 tables = f"{OUT_DIR}/figures"
-display(Markdown("**Table 1 · Final test (2,160 answers), frozen dev thresholds**"))
-display(pd.read_csv(f"{tables}/table1_main.csv").set_index("System"))
+display(Markdown("**Tablo 1 · Nihai test (2.160 cevap), geliştirme kümesinde dondurulmuş eşiklerle**"))
+display(table_tr(f"{tables}/table1_main.csv").set_index("Sistem"))
 display(Image(f"{tables}/fig1_main_results.png"))
 
 # %% [markdown]
-# **Pre-registered comparisons.** Q1 (final model vs the best existing detector chosen on dev) is the one
-# confirmatory test: the model counts as better only if the whole 95% interval is above zero.
-# Q2–Q5 each change one thing (base model, hallucination pretraining, training recipe, augmentation).
+# **Önceden kaydedilen karşılaştırmalar.** Q1 (nihai model ile geliştirme kümesinde seçilen en iyi mevcut dedektör)
+# tek doğrulayıcı testtir: %95 güven aralığının tamamı sıfırın üstündeyse model "daha iyi" sayılır.
+# Q2–Q5'te her seferinde tek bir şey değişir (temel model, halüsinasyon ön eğitimi, eğitim tarifi, veri artırma).
 
 # %%
-display(pd.read_csv(f"{tables}/table3_q1_q5.csv"))
+comp = table_tr(f"{tables}/table3_q1_q5.csv")
+comp["Karşılaştırma (a − b)"] = comp["Soru"].map(F.Q_LABELS_TR)
+comp["Metrik"] = comp["Metrik"].map({"Example F1": "Örnek F1", "Span F1": "Span F1"})
+comp["Rol"] = comp["Rol"].map({"primary": "ana (doğrulayıcı)", "secondary": "ikincil"})
+display(comp)
 display(Image(f"{tables}/fig2_q1_q5_forest.png"))
-display(pd.DataFrame(final_res["q1"]["verdict"]).T)
+verdict = final_res["q1"]["verdict"]
+display(pd.DataFrame({("Örnek F1" if m == "example_f1" else "Span F1"):
+                      {"fark": round(v["diff"], 3), "%95 GA": f"[{v['ci'][0]:.3f}; {v['ci'][1]:.3f}]",
+                       "daha iyi mi?": "evet" if v["better"] else "hayır",
+                       "her seed'de p<0,05": "evet" if v["robust_all_seeds_p<0.05"] else "hayır"}
+                      for m, v in verdict.items()}).T)
 
 # %%
-display(Markdown("**Span F1 per task** (summarization is the hardest task for every system)"))
+display(Markdown("**Görev bazında sonuçlar** (özetleme her sistem için en zor görev)"))
 per_task = pd.read_csv(f"{tables}/table2_per_task.csv")
-display(per_task.set_index(per_task.columns[0]))
+per_task.columns = ["Sistem"] + [f"{TASK_TR[c.split()[0]]} {'örnek' if ' ex. ' in c else 'span'} F1" for c in per_task.columns[1:]]
+display(per_task.set_index("Sistem"))
 display(Image(f"{tables}/fig3_span_f1_per_task.png"))
+display(Markdown("**Eşik seçimi:** geliştirme kümesinde eşiğe göre F1; noktalar her sistem için seçilip dondurulan eşik."))
 display(Image(f"{tables}/fig4_threshold_curves.png"))
 
 # %% [markdown]
-# **Training curves.** First: training loss (moving average, one line per seed). Second: validation word F1,
-# measured every half epoch; early stopping kept the best checkpoint and stopped after two checks without
-# improvement.
+# **Eğitim eğrileri.** Birinci grafik: eğitim kaybı (loss, hareketli ortalama, her çizgi bir seed). İkinci grafik:
+# her yarım epoch'ta ölçülen doğrulama kelime F1'i. Early stopping en iyi checkpoint'i tuttu ve iki ölçüm boyunca
+# iyileşme olmayınca eğitimi durdurdu. Veri dengesiz olduğu için (karakterlerin ~%5'i pozitif) accuracy yerine F1 izlendi.
 
 # %%
 display(Image(f"{tables}/fig8_loss_curves.png"))
 display(Image(f"{tables}/fig5_training_curves.png"))
 
 # %% [markdown]
-# ## 3 · Native Turkish test set, recomputed from saved predictions
-# `data/native_predictions.npz` holds the character probabilities that every run produced on the 184
-# native answers (notebook 10). Scoring them again with the frozen thresholds must give exactly the numbers
-# saved in `results/10_native_test.json`.
+# ## 3 · Özgün Türkçe test seti: kayıtlı tahminlerden yeniden hesaplama
+# `data/native_predictions.npz`, her çalıştırmanın 184 özgün cevap için ürettiği karakter olasılıklarını içerir
+# (notebook 10). Bunlar dondurulmuş eşiklerle yeniden puanlandığında `results/10_native_test.json` dosyasındaki
+# sayıların birebir aynısı çıkmalıdır.
 
 # %%
 if native is None or not os.path.exists(preds_path):
-    print("Native files are not in this checkout yet; showing the saved table only.")
+    print("Özgün test dosyaları bu kopyada yok; sadece kayıtlı tablo gösteriliyor.")
 else:
     native_probs = R.load_native_predictions(preds_path, native)
     rescored = R.rescore(native, native_probs, systems)
     check = R.compare_with_saved(rescored, native_res)
-    print(f"{len(native_probs)} runs rescored | largest difference from the saved results: {check['abs_diff'].max():.2e}")
-    assert check["abs_diff"].max() < 1e-9
-display(Markdown("**Native test (184 answers, 47 hallucinated)**: descriptive, CIs resample contexts"))
-display(pd.read_csv(f"{tables}/table4_native.csv").set_index("System"))
+    print(f"{len(native_probs)} çalıştırma yeniden puanlandı | kayıtlı sonuçlardan en büyük fark: {check['abs_diff'].max():.2e}")
+    assert check["abs_diff"].max() < 1e-9      # sonuçlar birebir aynı olmalı
+display(Markdown("**Özgün Türkçe test (184 cevap, 47 halüsinasyonlu)**: betimsel analiz, GA bağlamları yeniden örnekler"))
+display(table_tr(f"{tables}/table4_native.csv").set_index("Sistem"))
 display(Image(f"{tables}/fig7_native_rates.png"))
 display(Image(f"{tables}/fig6_translated_vs_native.png"))
 
 # %% [markdown]
-# ### Confusion matrices (example level)
-# An answer counts as flagged when the detector marks at least one span at its frozen τ_example. The final-test
-# counts are recovered from the saved example precision and recall (the 2,160 test predictions are not stored in
-# the repository); the native counts are computed from the saved predictions.
+# ### Confusion matrix (cevap düzeyinde)
+# Dedektör, dondurulmuş τ_örnek eşiğinde en az bir span işaretlerse cevap "halüsinasyonlu" sayılır. Nihai testteki
+# sayılar kayıtlı örnek precision ve recall değerlerinden geri hesaplanır (2.160 test tahmini depoda saklanmıyor);
+# özgün testteki sayılar kayıtlı tahminlerden doğrudan hesaplanır.
 
 # %%
 o = final_res["per_run"][R.RELEASE_RUN]["full"]["tuned"]["overall"]
-n_pos = R.final_test_positives(final_res)          # 738 hallucinated answers in the final test
-cms = {"Final test · R2 (released)": R.confusion_from_rates(o["n"], o["example_p"], o["example_r"], n_pos)}
+n_pos = R.final_test_positives(final_res)          # nihai testte 738 halüsinasyonlu cevap
+cms = {"Çeviri test · R2 (yayınlanan)": R.confusion_from_rates(o["n"], o["example_p"], o["example_r"], n_pos)}
 if native is not None and os.path.exists(preds_path):
-    for run, title in ((R.RELEASE_RUN, "Native · R2 (released)"), ("r4_mmbert_s42", "Native · R4 (seed 42)")):
+    for run, title in ((R.RELEASE_RUN, "Özgün test · R2 (yayınlanan)"), ("r4_mmbert_s42", "Özgün test · R4 (seed 42)")):
         cms[title] = R.example_confusion(native, native_probs[run], systems[run]["tau_example"])
 F.save(F.confusion_matrices(cms), tables, "fig9_confusion")
 display(Image(f"{tables}/fig9_confusion.png"))
@@ -195,30 +235,29 @@ for title, cm in cms.items():
     print(f"{title}: precision {tp / (tp + fp):.3f}, recall {tp / (tp + fn):.3f}, accuracy {(tp + tn) / cm.sum():.3f}")
 
 # %% [markdown]
-# **Reading the native results.** Every trained detector loses a lot on natural Turkish answers
-# (final model: example F1 0.766 → 0.458). It is still precise (what it flags is usually wrong) but finds
-# only a third of the hallucinations, which here are short and subtle: a year taken from a nearby date, a
-# true fact that the passage does not contain. Training with natural Turkish data (R4) narrows the gap most.
-# Almost all hallucinations come from Qwen3-8B on questions the passage answers only in part, so the set
-# measures that kind of error best.
+# **Özgün test sonuçlarının yorumu.** Eğitilen bütün dedektörler doğal Türkçe cevaplarda ciddi şekilde düşüyor
+# (nihai model: örnek F1 0,766 → 0,458). Model hâlâ isabetli (işaretlediği şey genellikle gerçekten hata) ama
+# halüsinasyonların sadece üçte birini buluyor. Buradaki hatalar kısa ve ince: yakındaki bir tarihten çıkarılan bir yıl
+# ya da bağlamda olmayan doğru bir bilgi gibi. Doğal Türkçe veriyle eğitim (R4) farkı en çok kapatan adım. Halüsinasyonların
+# çoğu Qwen3-8B'nin, bağlamın sadece kısmen cevapladığı sorulara verdiği cevaplardan geliyor; set en çok bu tür hatayı ölçüyor.
 
 # %% [markdown]
-# ## 4 · The released model, live
-# Downloads the final model (R2, mmBERT-base, run `r2_mmbert_s42`) from Hugging Face and runs it on a few
-# native examples (red: predicted, underlined: gold), then on the whole native set.
+# ## 4 · Yayınlanan model, canlı
+# Nihai modeli (R2, mmBERT-base, `r2_mmbert_s42` çalıştırması) Hugging Face'ten indirir ve önce birkaç özgün örnek
+# üzerinde (kırmızı: modelin tahmini, altı çizili: altın etiket), sonra bütün özgün test setinde çalıştırır.
 
 # %%
 model = tok = None
 if MODEL_REPO is None:
-    print("MODEL_REPO is not set yet; skipping the live part.")
+    print("MODEL_REPO ayarlı değil; canlı bölüm atlanıyor.")
 else:
     import torch
     from hdtr.infer import load_detector, predict_many
     on_gpu = torch.cuda.is_available()
-    native_bf16 = on_gpu and torch.cuda.get_device_capability()[0] >= 8      # T4 has no native bf16
-    tau = systems[R.RELEASE_RUN]
+    native_bf16 = on_gpu and torch.cuda.get_device_capability()[0] >= 8      # T4'te yerel bf16 yok
+    tau = systems[R.RELEASE_RUN]     # yayınlanan modelin dondurulmuş eşikleri
     hf_token = None
-    if IN_COLAB:   # optional: only needed while the model repository is still private
+    if IN_COLAB:   # isteğe bağlı: sadece model deposu gizliyken gerekir
         from google.colab import userdata
         try:
             hf_token = userdata.get("HF_TOKEN")
@@ -227,27 +266,30 @@ else:
     try:
         tok, model = load_detector(MODEL_REPO, dtype=torch.bfloat16 if native_bf16 else torch.float32,
                                    **({"token": hf_token} if hf_token else {}))
-        print("loaded", MODEL_REPO, "| thresholds:", {k: tau[k] for k in ("tau_example", "tau_span")},
-              "| device:", next(model.parameters()).device)
-    except Exception as exc:   # e.g. no network, or the repository is still private
-        print(f"Could not download {MODEL_REPO} ({type(exc).__name__}); skipping the live part.")
+        print("yüklendi:", MODEL_REPO, "| eşikler:", {k: tau[k] for k in ("tau_example", "tau_span")},
+              "| cihaz:", next(model.parameters()).device)
+    except Exception as exc:   # örn. internet yok
+        print(f"{MODEL_REPO} indirilemedi ({type(exc).__name__}); canlı bölüm atlanıyor.")
 
 # %%
+# Özgün test setinden beş örnek: soru, cevap ve modelin işaretlediği kısımlar
 EXAMPLES = ["wiki-01711", "wiki-03395", "wiki-00490", "legal-0082", "legal-0190"]
+GEN_TR = {"qwen": "Qwen3-8B", "deepseek": "DeepSeek"}
+QT_TR = {"partial": "kısmen cevaplanabilir soru", "original": "özgün soru"}
 if model is not None and native is not None:
     for i in EXAMPLES:
         r = native.loc[i]
         out = R.detect(model, tok, r["question"], r["passages"], r["answer"], tau["tau_span"], prompt=r["prompt"])
-        display(HTML(f"<p><b>{i}</b> · {r['generator']} · {r['question_type']}<br><i>{r['question']}</i><br>"
+        display(HTML(f"<p><b>{i}</b> · {GEN_TR[r['generator']]} · {QT_TR[r['question_type']]}<br><i>{r['question']}</i><br>"
                      f"{R.highlight_html(r['answer'], out['spans'], r['spans'])}<br>"
-                     f"<small>max probability {out['max_prob']:.2f}</small></p>"))
+                     f"<small>en yüksek olasılık: {out['max_prob']:.2f}</small></p>"))
 
 # %% [markdown]
-# ### Embedding analysis (t-SNE)
-# The model gives every answer token a contextual vector (its last hidden layer, 768 dimensions); the linear
-# head on top turns that vector into a hallucination probability. Below, the answer tokens of the native set are
-# projected to two dimensions with t-SNE: once coloured by the gold label, once by the model's probability.
-# Supported tokens are subsampled to 3,000 so both classes stay visible.
+# ### Embedding analizi (t-SNE)
+# Model, cevaptaki her token için bağlama göre değişen bir vektör üretir (son gizli katman, 768 boyut); üstteki lineer
+# katman bu vektörü halüsinasyon olasılığına çevirir. Aşağıda özgün test setindeki cevap token'larının vektörleri t-SNE
+# ile iki boyuta indirildi: solda gerçek etikete, sağda modelin verdiği olasılığa göre renklendirildi. İki sınıf da
+# görünsün diye desteklenen token'lardan rastgele 3.000 tanesi alındı.
 
 # %%
 if model is not None and native is not None:
@@ -257,14 +299,14 @@ if model is not None and native is not None:
 
     vectors, gold, prob = [], [], []
     for prompt, answer, spans in zip(native["prompt"], native["answer"], native["labels"]):
-        enc = encode_example(tok, prompt, answer, (), 4096)        # same input as the detector: [CLS] prompt [SEP] answer [SEP]
+        enc = encode_example(tok, prompt, answer, (), 4096)        # dedektörle aynı girdi: [CLS] istem [SEP] cevap [SEP]
         ids = torch.tensor([enc["input_ids"]], device=model.device)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=native_bf16):
             out = model(input_ids=ids, attention_mask=torch.ones_like(ids), output_hidden_states=True)
-        hidden = out.hidden_states[-1][0].float().cpu().numpy()
+        hidden = out.hidden_states[-1][0].float().cpu().numpy()   # son katman vektörleri
         p_tok = out.logits[0].float().softmax(-1)[:, 1].cpu().numpy()
-        mask = char_mask(len(answer), spans)                        # gold hallucinated characters
-        for k, off in enumerate(enc["answer_offsets"]):             # answer tokens only
+        mask = char_mask(len(answer), spans)                        # altın etiketteki halüsinasyonlu karakterler
+        for k, off in enumerate(enc["answer_offsets"]):             # sadece cevap token'ları
             if off is None or off[1] <= off[0] or not answer[off[0]:off[1]].strip():
                 continue
             vectors.append(hidden[k]); gold.append(bool(mask[off[0]:off[1]].any())); prob.append(float(p_tok[k]))
@@ -273,17 +315,17 @@ if model is not None and native is not None:
     keep = np.concatenate([np.flatnonzero(gold),
                            rng.choice(np.flatnonzero(~gold), min(3000, (~gold).sum()), replace=False)])
     xy = TSNE(n_components=2, init="pca", perplexity=30, random_state=0).fit_transform(vectors[keep])
-    print(f"{len(vectors)} answer tokens, {gold.sum()} inside gold spans; plotted {len(keep)}")
+    print(f"{len(vectors)} cevap token'ı, {gold.sum()} tanesi altın span içinde; grafikte {len(keep)} token")
 
-    plt = F._plt()                      # same plot style as the other figures
+    plt = F._plt()                      # diğer grafiklerle aynı stil
     fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.2))
     g = gold[keep]
-    axes[0].scatter(*xy[~g].T, s=3, c="#b8b7b2", alpha=0.5, label="supported (gold)")
-    axes[0].scatter(*xy[g].T, s=5, c=F.SLOTS[1], alpha=0.8, label="hallucinated (gold)")
+    axes[0].scatter(*xy[~g].T, s=3, c="#b8b7b2", alpha=0.5, label="desteklenen (gerçek)")
+    axes[0].scatter(*xy[g].T, s=5, c=F.SLOTS[1], alpha=0.8, label="halüsinasyonlu (gerçek)")
     axes[0].legend(frameon=False, markerscale=3)
     sc = axes[1].scatter(*xy.T, s=3, c=prob[keep], cmap="Blues", vmin=0, vmax=1)
-    fig.colorbar(sc, ax=axes[1], label="model probability")
-    for ax, title in zip(axes, ("Gold label", "Predicted probability")):
+    fig.colorbar(sc, ax=axes[1], label="model olasılığı")
+    for ax, title in zip(axes, ("Gerçek etiket", "Modelin olasılığı")):
         ax.set_title(title, loc="left"); ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
     fig.tight_layout()
     F.save(fig, tables, "fig10_tsne")
@@ -291,8 +333,12 @@ if model is not None and native is not None:
     display(Image(f"{tables}/fig10_tsne.png"))
 
 # %% [markdown]
-# **Whole native set with the downloaded model.** Same thresholds, same scoring as notebook 10. On a GPU
-# with bf16 the numbers should match the saved run closely; in float32 (T4, CPU) they can move slightly.
+# **Yorum:** Modelin emin olduğu hatalar (sağda koyu mavi) ayrı bir küme oluşturuyor ve gerçekten halüsinasyonlu.
+# Ama turuncu noktaların çoğu desteklenen token'ların arasına dağılmış; model bunları ayıramıyor. Bu, confusion
+# matrix'teki düşük recall'un görsel açıklaması.
+#
+# **İndirilen modelle bütün özgün test seti.** Eşikler ve puanlama notebook 10 ile aynı. GPU'da bf16 ile sonuçlar kayıtlı
+# çalıştırmayla çok yakın olmalı; float32'de (T4, CPU) çok küçük farklar olabilir.
 
 # %%
 if model is not None and native is not None:
@@ -301,16 +347,17 @@ if model is not None and native is not None:
         live_probs, timing = predict_many(model, tok, zip(native["prompt"], native["answer"]), max_length=4096)
     live = R.rescore(native, {R.RELEASE_RUN: live_probs}, systems)["per_run"][R.RELEASE_RUN]["tuned"]["overall"]
     saved = native_res["per_run"][R.RELEASE_RUN]["tuned"]["overall"]
-    display(pd.DataFrame({"live": {m: live[m] for m in ("example_f1", "example_auroc", "span_f1")},
-                          "saved (notebook 10)": {m: saved[m] for m in ("example_f1", "example_auroc", "span_f1")}}).round(3))
-    print(f"{timing['sec_per_example'] * 1000:.0f} ms per answer")
+    METRIC_TR = {"example_f1": "Örnek F1", "example_auroc": "Örnek AUROC", "span_f1": "Span F1"}
+    display(pd.DataFrame({"canlı": {METRIC_TR[m]: live[m] for m in METRIC_TR},
+                          "kayıtlı (notebook 10)": {METRIC_TR[m]: saved[m] for m in METRIC_TR}}).round(3))
+    print(f"cevap başına {timing['sec_per_example'] * 1000:.0f} ms")
 
 # %% [markdown]
-# ## 5 · Full mode: train the final model again and evaluate
-# Only when `MODE = "full"` (L4 or A100, ~2 h). Downloads RAGTruth-TR and the English RAGTruth (to recover
-# source ids), trains R2 with seed 42 from `configs/r2.yaml`, tunes its thresholds on dev and scores the
-# final test once; the classical baselines are refit as in notebook 02. GPU training is not bit-exact, so
-# the new numbers are compared with the saved run rather than required to equal it.
+# ## 5 · Tam mod: nihai modeli yeniden eğitme ve değerlendirme
+# Sadece `MODE = "full"` olduğunda çalışır (L4 veya A100, ~2 saat). RAGTruth-TR'yi ve kaynak kimliklerini bulmak için
+# İngilizce RAGTruth'u indirir, R2'yi `configs/r2.yaml` ayarlarıyla seed 42 kullanarak eğitir, eşiklerini geliştirme
+# kümesinde seçer ve nihai testi bir kez puanlar; klasik yöntemler notebook 02'deki gibi yeniden kurulur. GPU eğitimi
+# bit düzeyinde aynı sonucu vermediği için yeni sayılar kayıtlı çalıştırmayla karşılaştırılır, birebir eşitlik beklenmez.
 
 # %%
 if MODE == "full":
@@ -321,12 +368,14 @@ if MODE == "full":
     from hdtr.infer import predict_many
     from hdtr.train import RunConfig, train
 
+    # Veri: RAGTruth-TR (Hugging Face) + kaynak kimliği için İngilizce aslıyla hizalama
     tr = D.load_ragtruth_tr()
     signals = D.align_by_order(tr, D.load_ragtruth_en(cache_dir=f"{OUT_DIR}/cache"))
     assert signals["pass"].mean() > 0.99
     tr["source_id"] = signals["source_id"].values
     dev, test = tr.loc[splits["dev"]], tr.loc[splits["test"]]
 
+    # Eğitim: R2 tarifi (AdamW, lr 3e-5, ağırlıklı cross-entropy, early stopping)
     cfg = RunConfig.from_yaml(f"{REPO_DIR}/configs/r2.yaml")
     cfg = dataclasses.replace(cfg, name="r2_mmbert_s42_rerun", seed=42)
     run = train(cfg, tr.loc[splits["train_clean"]], tr.loc[splits["validation_clean"]], f"{OUT_DIR}/r2_rerun")
@@ -334,13 +383,14 @@ if MODE == "full":
     with torch.autocast("cuda", dtype=torch.bfloat16):
         dev_probs, _ = predict_many(model_full, tok_full, zip(dev["prompt"], dev["answer"]), max_length=cfg.max_length)
         test_probs, _ = predict_many(model_full, tok_full, zip(test["prompt"], test["answer"]), max_length=cfg.max_length)
-    th = tune_thresholds(dev, dev_probs)
+    th = tune_thresholds(dev, dev_probs)        # eşikler sadece geliştirme kümesinde seçilir
     new = {"example_f1": score(test, test_probs, th["tau_example"])["overall"]["example_f1"],
            "span_f1": score(test, test_probs, th["tau_span"])["overall"]["span_f1"]}
     old = final_res["per_run"]["r2_mmbert_s42"]["full"]["tuned"]["overall"]
-    display(pd.DataFrame({"retrained": new, "saved r2_mmbert_s42": {m: old[m] for m in new}}).round(3))
-    print("dev thresholds:", {k: float(th[k]) for k in ("tau_example", "tau_span")})
+    display(pd.DataFrame({"yeniden eğitilen": new, "kayıtlı r2_mmbert_s42": {m: old[m] for m in new}}).round(3))
+    print("geliştirme kümesi eşikleri:", {k: float(th[k]) for k in ("tau_example", "tau_span")})
 
+    # Klasik yöntemler: TF-IDF sözcük örtüşmesi ve kelime özellikli lojistik regresyon
     train_clean = tr.loc[splits["train_clean"]]
     lex = LexicalOverlap().fit(train_clean["prompt"].sample(3000, random_state=0), train_clean["answer"].sample(3000, random_state=0))
     fit = train_clean.sample(4000, random_state=0)
@@ -349,19 +399,19 @@ if MODE == "full":
     for name, m in {"classical_lexical_overlap": lex, "classical_word_logreg": logreg}.items():
         s = systems[name]
         p = [m.predict_char_probs(a, b) for a, b in zip(test["prompt"], test["answer"])]
-        rows[name] = {"example_f1": score(test, p, s["tau_example"])["overall"]["example_f1"],
-                      "saved": final_res["per_run"][name]["full"]["tuned"]["overall"]["example_f1"]}
+        rows[F.name(name)] = {"örnek F1": score(test, p, s["tau_example"])["overall"]["example_f1"],
+                              "kayıtlı": final_res["per_run"][name]["full"]["tuned"]["overall"]["example_f1"]}
     display(pd.DataFrame(rows).T.round(3))
 else:
-    print("MODE is 'quick': training skipped.")
+    print("MODE = 'quick': eğitim atlandı.")
 
 # %% [markdown]
-# ## Summary
-# - Under one protocol, the final model (multilingual mmBERT-base fine-tuned on cleaned RAGTruth-TR) beats the
-#   best existing Turkish detector chosen on dev by **+0.070 example F1** and **+0.100 span F1** (95% CIs above
-#   zero), and every existing detector in exploratory comparisons.
-# - Most of the gain comes from the base model; thresholds and evaluation rules move results a lot, which
-#   is why every decision was fixed before the test was opened.
-# - On natural Turkish answers every detector drops sharply; training with natural Turkish data helps most.
+# ## Özet
+# - Aynı değerlendirme kuralları altında nihai model (temizlenmiş RAGTruth-TR ile fine-tune edilmiş çok dilli mmBERT-base),
+#   geliştirme kümesinde seçilen en iyi mevcut Türkçe dedektörü **örnek F1'de +0,070**, **span F1'de +0,100** farkla geçti
+#   (%95 güven aralıkları sıfırın üstünde); keşifsel karşılaştırmalarda da bütün mevcut dedektörlerden iyi.
+# - Kazancın büyük kısmı temel model seçiminden geliyor. Eşikler ve değerlendirme kuralları sonuçları çok değiştirdiği
+#   için bütün kararlar test açılmadan önce donduruldu.
+# - Doğal Türkçe cevaplarda bütün dedektörler ciddi şekilde düşüyor; özgün Türkçe veriyle eğitim en çok yardım eden adım.
 #
-# Report (Turkish), article (English), code and data: see the repository.
+# Rapor, sunum, kod ve veri: GitHub deposu.

@@ -76,3 +76,20 @@ def test_highlight_marks_predicted_and_gold():
     out = R.highlight_html("a <b> c", predicted=[{"start": 2, "end": 5}], gold=[{"start": 4, "end": 7}])
     assert "&lt;b" in out and "background" in out and "underline" in out
     assert R.highlight_html("plain") == "plain"
+
+
+def test_example_confusion_counts_flagged_answers():
+    frame = _native()
+    probs = [np.zeros(len(a), dtype=np.float32) for a in frame["answer"]]
+    probs[0][4:11] = 0.9          # a: hallucinated, found
+    probs[1][:3] = 0.9            # b: supported, flagged
+    cm = R.example_confusion(frame, probs, 0.5)
+    assert cm.tolist() == [[1, 1], [1, 1]]
+
+
+def test_confusion_from_rates_and_positive_count():
+    run = lambda p, r: {"full": {"tuned": {"overall": {"n": 100, "example_p": p, "example_r": r}}}}
+    # 74 positives would fit run a too, but run b would then flag more answers than exist
+    final = {"per_run": {"a": run(30 / 40, 30 / 37), "b": run(30 / 60, 30 / 37)}}
+    assert R.final_test_positives(final) == 37
+    assert R.confusion_from_rates(100, 30 / 40, 30 / 37, 37).tolist() == [[53, 10], [7, 30]]

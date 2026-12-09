@@ -50,6 +50,8 @@ TEXT_TR = {
     "Hallucinated answers (%)": "Halüsinasyonlu cevap (%)", "Generator": "Üreten model",
     "Question type": "Soru tipi", "original": "özgün", "partial": "kısmen cevaplanabilir",
     "qwen": "Qwen3-8B", "deepseek": "DeepSeek", "legal": "Hukuk", "wikipedia": "Vikipedi", "Domain": "Alan",
+    "Training loss": "Eğitim kaybı (loss)", "Predicted": "Tahmin", "Gold": "Gerçek",
+    "supported": "desteklenen", "hallucinated": "halüsinasyonlu",
 }
 GROUP_EN = {"qwen": "Qwen3-8B", "deepseek": "DeepSeek", "partial": "partially answerable", "original": "original",
             "wikipedia": "Wikipedia", "legal": "Legal"}
@@ -292,6 +294,61 @@ def training_curves(train: dict, groups=("r1", "r2", "r3", "r4"), metric: str = 
     return fig
 
 
+def loss_curves(train: dict, groups=("r1", "r2", "r3", "r4"), window: int = 9):
+    """Training loss against epoch, one panel per run group, one line per seed (moving average of the
+    logged losses, which are noisy). Loss scales differ between groups (R0 uses plain CE)."""
+    plt = _plt()
+    import numpy as np
+
+    fig, axes = plt.subplots(1, len(groups), figsize=(7.16, 2.0), sharey=True)
+    for ax, group in zip(np.atleast_1d(axes), groups):
+        runs = sorted((r for r in train["runs"] if r["group"] == group), key=lambda r: r["seed"])
+        for i, r in enumerate(runs):
+            curve = np.array(train["loss_curves"].get(r["name"], []), dtype=float)
+            if not len(curve):
+                continue
+            c = r["config"]
+            steps_per_epoch = -(-r["train_examples"] // (c["batch_size"] * c.get("grad_accum", 1)))
+            k = min(window, len(curve))
+            smooth = np.convolve(curve[:, 1], np.ones(k) / k, mode="valid")
+            ax.plot(curve[k - 1:, 0] / steps_per_epoch, smooth, color=SLOTS[i], lw=2,
+                    label=t("seed {}").format(r["seed"]))
+        ax.set_title(name(group), loc="left", color=INK_2)
+        ax.set_xlabel(t("Epoch"))
+    np.atleast_1d(axes)[0].set_ylabel(t("Training loss"))
+    np.atleast_1d(axes)[-1].legend(frameon=False, fontsize=6, loc="upper right")
+    fig.tight_layout()
+    return fig
+
+
+def confusion_matrices(cms: dict):
+    """Example-level confusion matrices, one panel per title: counts [[TN, FP], [FN, TP]] with row shares."""
+    plt = _plt()
+    import numpy as np
+    from matplotlib.colors import LinearSegmentedColormap
+
+    cmap = LinearSegmentedColormap.from_list("seq", ["#f4f8fd", SLOTS[0]])
+    fig, axes = plt.subplots(1, len(cms), figsize=(2.4 * len(cms), 2.3))
+    for ax, (title, cm) in zip(np.atleast_1d(axes), cms.items()):
+        cm = np.asarray(cm, dtype=float)
+        share = cm / cm.sum(axis=1, keepdims=True)
+        ax.imshow(share, cmap=cmap, vmin=0, vmax=1)
+        for i in range(2):
+            for j in range(2):
+                pct = f"%{share[i, j] * 100:.0f}" if _LANG == "tr" else f"{share[i, j]:.0%}"
+                ax.text(j, i, f"{int(cm[i, j])}\n{pct}", ha="center", va="center", fontsize=8,
+                        color="white" if share[i, j] > 0.6 else INK)
+        labels = [t("supported"), t("hallucinated")]
+        ax.set_xticks([0, 1], labels)
+        ax.set_yticks([0, 1], labels, rotation=90, va="center")
+        ax.set_xlabel(t("Predicted"))
+        ax.set_ylabel(t("Gold"))
+        ax.set_title(title, loc="left", color=INK_2)
+        ax.grid(False)
+    fig.tight_layout()
+    return fig
+
+
 def translated_vs_native(native: dict, metrics=("example_f1", "example_auroc")):
     """Figure 6: each system on the translated final test (open marker) and the native set (filled),
     sorted by native example F1. Colour = kind."""
@@ -357,7 +414,8 @@ def build_all(train: dict, frozen: dict, final: dict, out_dir: str | Path, nativ
         figs = [("fig1_main_results", lambda: main_results(final)), ("fig2_q1_q5_forest", lambda: forest(final)),
                 ("fig3_span_f1_per_task", lambda: per_task(final)),
                 ("fig4_threshold_curves", lambda: threshold_curves(frozen)),
-                ("fig5_training_curves", lambda: training_curves(train))]
+                ("fig5_training_curves", lambda: training_curves(train)),
+                ("fig8_loss_curves", lambda: loss_curves(train))]
         tables = [("table1_main", main_table(final)), ("table1_main_clean", main_table(final, "clean")),
                   ("table2_per_task", task_table(final)), ("table3_q1_q5", comparisons_table(final))]
         if native is not None:

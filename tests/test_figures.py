@@ -18,7 +18,7 @@ def test_build_all_writes_every_figure_and_table(tmp_path):
     written = F.build_all(_load("06_train.json"), _load("07_thresholds.json"), _load("08_final_test.json"), tmp_path)
     assert {k for k in written if k.startswith("fig")} == {
         "fig1_main_results", "fig2_q1_q5_forest", "fig3_span_f1_per_task", "fig4_threshold_curves",
-        "fig5_training_curves"}
+        "fig5_training_curves", "fig8_loss_curves"}
     assert all(Path(p).stat().st_size > 5000 for k, paths in written.items() if k.startswith("fig") for p in paths)
     assert all(Path(p).stat().st_size > 200 for k, paths in written.items() if k.startswith("table") for p in paths)
 

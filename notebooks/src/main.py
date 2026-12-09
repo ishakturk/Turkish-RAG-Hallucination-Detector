@@ -62,8 +62,8 @@ def load_result(name):
 
 train_res, frozen, final_res, native_res = (load_result(n) for n in
     ("06_train.json", "07_thresholds.json", "08_final_test.json", "10_native_test.json"))
-systems = frozen["systems"]
-print("repository:", REPO_DIR, "| mode:", MODE)
+systems = frozen["systems"]   # every system with its frozen dev thresholds (tau_example, tau_span)
+print("mode:", MODE, "| systems:", len(systems), "| final model:", final_res["decisions"]["final_model"])
 
 # %% [markdown]
 # ## 1 · Data
@@ -79,6 +79,7 @@ print("repository:", REPO_DIR, "| mode:", MODE)
 # Qwen3-8B and DeepSeek. Labels come from two LLM label passes, adjudicated and checked by a human on 50 rows.
 
 # %%
+# splits.json lists the RAGTruth-TR row ids of each split (grouped by source, so no context is shared)
 with open(f"{REPO_DIR}/data/splits.json") as f:
     splits = json.load(f)
 display(pd.DataFrame({"answers": {k: len(v) for k, v in splits.items() if isinstance(v, list)}}).T)
@@ -103,6 +104,7 @@ else:
 
 # %%
 answer = "Fuar 3 Ocak'a kadar açık kalacak ve 2019'da kuruldu."
+# made-up character probabilities: high on "2019'da" and "kuruldu", low on "Ocak'a" except one suffix character
 probs = np.zeros(len(answer), dtype=np.float32)
 for word, p in (("2019'da", 0.92), ("kuruldu", 0.81), ("Ocak'a", 0.3)):
     k = answer.index(word)
@@ -120,6 +122,7 @@ for tau in (0.5, 0.7):
 # intervals that resample sources.
 
 # %%
+# writes every table (CSV) and figure (PNG/PDF) of the report into main_outputs/figures
 paths = F.build_all(train_res, frozen, final_res, f"{OUT_DIR}/figures", native=native_res, lang="en")
 tables = f"{OUT_DIR}/figures"
 display(Markdown("**Table 1 · Final test (2,160 answers), frozen dev thresholds**"))
@@ -142,6 +145,14 @@ per_task = pd.read_csv(f"{tables}/table2_per_task.csv")
 display(per_task.set_index(per_task.columns[0]))
 display(Image(f"{tables}/fig3_span_f1_per_task.png"))
 display(Image(f"{tables}/fig4_threshold_curves.png"))
+
+# %% [markdown]
+# **Training curves.** First: training loss (moving average, one line per seed). Second: validation word F1,
+# measured every half epoch; early stopping kept the best checkpoint and stopped after two checks without
+# improvement.
+
+# %%
+display(Image(f"{tables}/fig8_loss_curves.png"))
 display(Image(f"{tables}/fig5_training_curves.png"))
 
 # %% [markdown]
@@ -163,6 +174,25 @@ display(Markdown("**Native test (184 answers, 47 hallucinated)**: descriptive, C
 display(pd.read_csv(f"{tables}/table4_native.csv").set_index("System"))
 display(Image(f"{tables}/fig7_native_rates.png"))
 display(Image(f"{tables}/fig6_translated_vs_native.png"))
+
+# %% [markdown]
+# ### Confusion matrices (example level)
+# An answer counts as flagged when the detector marks at least one span at its frozen τ_example. The final-test
+# counts are recovered from the saved example precision and recall (the 2,160 test predictions are not stored in
+# the repository); the native counts are computed from the saved predictions.
+
+# %%
+o = final_res["per_run"][R.RELEASE_RUN]["full"]["tuned"]["overall"]
+n_pos = R.final_test_positives(final_res)          # 738 hallucinated answers in the final test
+cms = {"Final test · R2 (released)": R.confusion_from_rates(o["n"], o["example_p"], o["example_r"], n_pos)}
+if native is not None and os.path.exists(preds_path):
+    for run, title in ((R.RELEASE_RUN, "Native · R2 (released)"), ("r4_mmbert_s42", "Native · R4 (seed 42)")):
+        cms[title] = R.example_confusion(native, native_probs[run], systems[run]["tau_example"])
+F.save(F.confusion_matrices(cms), tables, "fig9_confusion")
+display(Image(f"{tables}/fig9_confusion.png"))
+for title, cm in cms.items():
+    (tn, fp), (fn, tp) = cm
+    print(f"{title}: precision {tp / (tp + fp):.3f}, recall {tp / (tp + fn):.3f}, accuracy {(tp + tn) / cm.sum():.3f}")
 
 # %% [markdown]
 # **Reading the native results.** Every trained detector loses a lot on natural Turkish answers
@@ -211,6 +241,54 @@ if model is not None and native is not None:
         display(HTML(f"<p><b>{i}</b> · {r['generator']} · {r['question_type']}<br><i>{r['question']}</i><br>"
                      f"{R.highlight_html(r['answer'], out['spans'], r['spans'])}<br>"
                      f"<small>max probability {out['max_prob']:.2f}</small></p>"))
+
+# %% [markdown]
+# ### Embedding analysis (t-SNE)
+# The model gives every answer token a contextual vector (its last hidden layer, 768 dimensions); the linear
+# head on top turns that vector into a hallucination probability. Below, the answer tokens of the native set are
+# projected to two dimensions with t-SNE: once coloured by the gold label, once by the model's probability.
+# Supported tokens are subsampled to 3,000 so both classes stay visible.
+
+# %%
+if model is not None and native is not None:
+    import torch
+    from sklearn.manifold import TSNE
+    from hdtr.labels import char_mask, encode_example
+
+    vectors, gold, prob = [], [], []
+    for prompt, answer, spans in zip(native["prompt"], native["answer"], native["labels"]):
+        enc = encode_example(tok, prompt, answer, (), 4096)        # same input as the detector: [CLS] prompt [SEP] answer [SEP]
+        ids = torch.tensor([enc["input_ids"]], device=model.device)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=native_bf16):
+            out = model(input_ids=ids, attention_mask=torch.ones_like(ids), output_hidden_states=True)
+        hidden = out.hidden_states[-1][0].float().cpu().numpy()
+        p_tok = out.logits[0].float().softmax(-1)[:, 1].cpu().numpy()
+        mask = char_mask(len(answer), spans)                        # gold hallucinated characters
+        for k, off in enumerate(enc["answer_offsets"]):             # answer tokens only
+            if off is None or off[1] <= off[0] or not answer[off[0]:off[1]].strip():
+                continue
+            vectors.append(hidden[k]); gold.append(bool(mask[off[0]:off[1]].any())); prob.append(float(p_tok[k]))
+    vectors, gold, prob = np.array(vectors), np.array(gold), np.array(prob)
+    rng = np.random.default_rng(0)
+    keep = np.concatenate([np.flatnonzero(gold),
+                           rng.choice(np.flatnonzero(~gold), min(3000, (~gold).sum()), replace=False)])
+    xy = TSNE(n_components=2, init="pca", perplexity=30, random_state=0).fit_transform(vectors[keep])
+    print(f"{len(vectors)} answer tokens, {gold.sum()} inside gold spans; plotted {len(keep)}")
+
+    plt = F._plt()                      # same plot style as the other figures
+    fig, axes = plt.subplots(1, 2, figsize=(7.16, 3.2))
+    g = gold[keep]
+    axes[0].scatter(*xy[~g].T, s=3, c="#b8b7b2", alpha=0.5, label="supported (gold)")
+    axes[0].scatter(*xy[g].T, s=5, c=F.SLOTS[1], alpha=0.8, label="hallucinated (gold)")
+    axes[0].legend(frameon=False, markerscale=3)
+    sc = axes[1].scatter(*xy.T, s=3, c=prob[keep], cmap="Blues", vmin=0, vmax=1)
+    fig.colorbar(sc, ax=axes[1], label="model probability")
+    for ax, title in zip(axes, ("Gold label", "Predicted probability")):
+        ax.set_title(title, loc="left"); ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+    fig.tight_layout()
+    F.save(fig, tables, "fig10_tsne")
+    plt.close(fig)
+    display(Image(f"{tables}/fig10_tsne.png"))
 
 # %% [markdown]
 # **Whole native set with the downloaded model.** Same thresholds, same scoring as notebook 10. On a GPU

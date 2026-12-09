@@ -17,7 +17,9 @@ import numpy as np
 import pandas as pd
 
 from .augment import qa_prompt
+from .evaluation import make_records
 from .final import mean_sd, records_at, run_scores
+from .metrics import evaluate
 from .native_eval import context_key
 from .postprocess import char_probs_to_spans
 
@@ -140,6 +142,40 @@ def compare_with_saved(rescored: dict, saved: dict,
             rows.append({"system": unit, "metric": m, "recomputed": mine[m]["mean"], "saved": theirs[m]["mean"],
                          "abs_diff": abs(mine[m]["mean"] - theirs[m]["mean"])})
     return pd.DataFrame(rows)
+
+
+def example_confusion(frame: pd.DataFrame, probs: Sequence[np.ndarray], tau: float) -> np.ndarray:
+    """Example-level counts [[TN, FP], [FN, TP]]: an answer is flagged when any span is predicted at ``tau``."""
+    return np.array(evaluate(make_records(frame, probs, tau), by_task=False)["overall"]["example"]["confusion"])
+
+
+def final_test_positives(final: dict, part: str = "full") -> int:
+    """Number of hallucinated answers in the final test, recovered from the saved example precision and
+    recall (the predictions themselves are not in the repository): the only count consistent with every run."""
+    candidates = None
+    for run in final["per_run"].values():
+        o = run[part]["tuned"]["overall"]
+        ok = set()
+        for pos in range(1, o["n"] + 1):
+            tp = round(o["example_r"] * pos)
+            if not tp or abs(tp / pos - o["example_r"]) > 1e-9:
+                continue
+            flagged = round(tp / o["example_p"])
+            if abs(tp / flagged - o["example_p"]) < 1e-9 and pos + flagged - tp <= o["n"]:
+                ok.add(pos)
+        candidates = ok if candidates is None else candidates & ok
+    if not candidates or len(candidates) != 1:
+        raise ValueError(f"positive count is not unique: {sorted(candidates or [])[:5]}")
+    return candidates.pop()
+
+
+def confusion_from_rates(n: int, precision: float, recall: float, positives: int) -> np.ndarray:
+    """[[TN, FP], [FN, TP]] from example precision and recall when the number of positives is known."""
+    tp = round(recall * positives)
+    fp = round(tp / precision) - tp
+    if abs(tp / positives - recall) > 1e-9 or abs(tp / (tp + fp) - precision) > 1e-9:
+        raise ValueError("precision and recall do not match whole counts")
+    return np.array([[n - positives - fp, fp], [positives - tp, tp]])
 
 
 # --------------------------------------------------------------------------------------------
